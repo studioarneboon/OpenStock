@@ -1,11 +1,22 @@
 'use server';
 
-import { getDateRange, validateArticle, formatArticle } from '@/lib/utils';
+import { getDateRange, validateArticle, formatArticle, isCryptoSymbol, formatSymbolForTradingView } from '@/lib/utils';
 import { POPULAR_STOCK_SYMBOLS } from '@/lib/constants';
 import { cache } from 'react';
 
 const FINNHUB_BASE_URL = 'https://finnhub.io/api/v1';
 const NEXT_PUBLIC_FINNHUB_API_KEY = process.env.NEXT_PUBLIC_FINNHUB_API_KEY ?? '';
+
+const ASSET_NAMES: Record<string, { name: string; type: string }> = {
+    BTC: { name: 'Bitcoin', type: 'Crypto' },
+    ETH: { name: 'Ethereum', type: 'Crypto' },
+    SOL: { name: 'Solana', type: 'Crypto' },
+    XRP: { name: 'XRP', type: 'Crypto' },
+    DOGE: { name: 'Dogecoin', type: 'Crypto' },
+    ADA: { name: 'Cardano', type: 'Crypto' },
+    GOLD: { name: 'Gold Spot', type: 'Commodity' },
+    SILVER: { name: 'Silver Spot', type: 'Commodity' },
+};
 
 async function fetchJSON<T>(url: string, revalidateSeconds?: number): Promise<T> {
     const options: RequestInit & { next?: { revalidate?: number } } = revalidateSeconds
@@ -49,11 +60,14 @@ export async function getCompanyProfile(symbol: string) {
 export async function getWatchlistData(symbols: string[]) {
     if (!symbols || symbols.length === 0) return [];
 
-    // Fetch quotes and profiles in parallel
     const promises = symbols.map(async (sym) => {
+        const isAsset = sym.toUpperCase() in ASSET_NAMES;
+        // For assets (BTC, GOLD, etc), use the TradingView format (BINANCE:BTCUSDT) for Finnhub
+        const finnhubSymbol = isAsset ? formatSymbolForTradingView(sym) : sym;
+
         const [quote, profile] = await Promise.all([
-            getQuote(sym),
-            getCompanyProfile(sym)
+            getQuote(finnhubSymbol),
+            isAsset ? null : getCompanyProfile(sym)
         ]);
 
         return {
@@ -62,10 +76,10 @@ export async function getWatchlistData(symbols: string[]) {
             change: quote?.d || 0,
             changePercent: quote?.dp || 0,
             currency: profile?.currency || 'USD',
-            name: profile?.name || sym,
+            name: isAsset ? ASSET_NAMES[sym.toUpperCase()].name : (profile?.name || sym),
             logo: profile?.logo,
             marketCap: profile?.marketCapitalization,
-            peRatio: 0 // Finnhub 'quote' and 'profile2' don't easily give real-time PE. Might need 'metric' endpoint, but skipping for now to save rate limits.
+            peRatio: 0,
         };
     });
 
@@ -153,23 +167,38 @@ export const searchStocks = cache(async (query?: string): Promise<StockWithWatch
     try {
         const token = NEXT_PUBLIC_FINNHUB_API_KEY;
         if (!token) {
-            // If no token, log and return empty to avoid throwing per requirements
             console.error('Error in stock search:', new Error('FINNHUB API key is not configured'));
             return [];
         }
 
         const trimmed = typeof query === 'string' ? query.trim() : '';
+        const upperQuery = trimmed.toUpperCase();
+
+        // Asset fallback: if query matches an asset symbol or name, include it
+        const assetFallbacks: StockWithWatchlistStatus[] = [];
+        if (trimmed) {
+            for (const [sym, info] of Object.entries(ASSET_NAMES)) {
+                if (sym.includes(upperQuery) || info.name.toUpperCase().includes(upperQuery)) {
+                    assetFallbacks.push({
+                        symbol: sym,
+                        name: info.name,
+                        exchange: 'Crypto',
+                        type: info.type,
+                        isInWatchlist: false,
+                    });
+                }
+            }
+        }
 
         let results: FinnhubSearchResult[] = [];
 
         if (!trimmed) {
-            // Fetch top 10 popular symbols' profiles
-            const top = POPULAR_STOCK_SYMBOLS.slice(0, 10);
+            // Fetch popular symbols' profiles (stocks only, assets handled separately)
+            const stocksOnly = POPULAR_STOCK_SYMBOLS.filter((s) => !(s in ASSET_NAMES)).slice(0, 10);
             const profiles = await Promise.all(
-                top.map(async (sym) => {
+                stocksOnly.map(async (sym) => {
                     try {
                         const url = `${FINNHUB_BASE_URL}/stock/profile2?symbol=${encodeURIComponent(sym)}&token=${token}`;
-                        // Revalidate every hour
                         const profile = await fetchJSON<any>(url, 3600);
                         return { sym, profile } as { sym: string; profile: any };
                     } catch (e) {
@@ -179,7 +208,7 @@ export const searchStocks = cache(async (query?: string): Promise<StockWithWatch
                 })
             );
 
-            results = profiles
+            const stockResults = profiles
                 .map(({ sym, profile }) => {
                     const symbol = sym.toUpperCase();
                     const name: string | undefined = profile?.name || profile?.ticker || undefined;
@@ -191,13 +220,31 @@ export const searchStocks = cache(async (query?: string): Promise<StockWithWatch
                         displaySymbol: symbol,
                         type: 'Common Stock',
                     };
-                    // We don't include exchange in FinnhubSearchResult type, so carry via mapping later using profile
-                    // To keep pipeline simple, attach exchange via closure map stage
-                    // We'll reconstruct exchange when mapping to final type
-                    (r as any).__exchange = exchange; // internal only
+                    (r as any).__exchange = exchange;
                     return r;
                 })
                 .filter((x): x is FinnhubSearchResult => Boolean(x));
+
+            // Prepend assets
+            const assetResults: StockWithWatchlistStatus[] = POPULAR_STOCK_SYMBOLS
+                .filter((s) => s in ASSET_NAMES)
+                .map((sym) => ({
+                    symbol: sym,
+                    name: ASSET_NAMES[sym].name,
+                    exchange: 'Crypto',
+                    type: ASSET_NAMES[sym].type,
+                    isInWatchlist: false,
+                }));
+
+            const mappedStocks: StockWithWatchlistStatus[] = stockResults.map((r) => ({
+                symbol: (r.symbol || '').toUpperCase(),
+                name: r.description || r.symbol,
+                exchange: (r as any).__exchange || (r.displaySymbol as string) || 'US',
+                type: r.type || 'Stock',
+                isInWatchlist: false,
+            }));
+
+            return [...assetResults, ...mappedStocks].slice(0, 15);
         } else {
             const url = `${FINNHUB_BASE_URL}/search?q=${encodeURIComponent(trimmed)}&token=${token}`;
             const data = await fetchJSON<FinnhubSearchResponse>(url, 1800);
@@ -205,25 +252,16 @@ export const searchStocks = cache(async (query?: string): Promise<StockWithWatch
         }
 
         const mapped: StockWithWatchlistStatus[] = results
-            .map((r) => {
-                const upper = (r.symbol || '').toUpperCase();
-                const name = r.description || upper;
-                const exchangeFromDisplay = (r.displaySymbol as string | undefined) || undefined;
-                const exchangeFromProfile = (r as any).__exchange as string | undefined;
-                const exchange = exchangeFromDisplay || exchangeFromProfile || 'US';
-                const type = r.type || 'Stock';
-                const item: StockWithWatchlistStatus = {
-                    symbol: upper,
-                    name,
-                    exchange,
-                    type,
-                    isInWatchlist: false,
-                };
-                return item;
-            })
-            .slice(0, 15);
+            .map((r) => ({
+                symbol: (r.symbol || '').toUpperCase(),
+                name: r.description || r.symbol,
+                exchange: (r.displaySymbol as string) || 'US',
+                type: r.type || 'Stock',
+                isInWatchlist: false,
+            }));
 
-        return mapped;
+        // Merge asset fallbacks with Finnhub results, assets first
+        return [...assetFallbacks, ...mapped].slice(0, 15);
     } catch (err) {
         console.error('Error in stock search:', err);
         return [];

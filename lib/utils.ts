@@ -154,24 +154,48 @@ export const getFormattedTodayDate = () => new Date().toLocaleDateString('en-US'
     timeZone: 'UTC',
 });
 
+const ASSET_SYMBOLS: Record<string, string> = {
+    BTC: 'BINANCE:BTCUSDT',
+    ETH: 'BINANCE:ETHUSDT',
+    SOL: 'BINANCE:SOLUSDT',
+    XRP: 'BINANCE:XRPUSDT',
+    DOGE: 'BINANCE:DOGEUSDT',
+    ADA: 'BINANCE:ADAUSDT',
+    GOLD: 'TVC:GOLD',
+    SILVER: 'TVC:SILVER',
+};
+
+export function isCryptoSymbol(symbol: string): boolean {
+    if (!symbol) return false;
+    const upper = symbol.toUpperCase();
+    if (upper.includes(':')) return true;
+    return upper in ASSET_SYMBOLS;
+}
+
 export function formatSymbolForTradingView(symbol: string): string {
     if (!symbol) return '';
     const upperSymbol = symbol.toUpperCase();
-    
+
+    // Already has exchange prefix (e.g. BINANCE:BTCUSDT, NASDAQ:AAPL)
+    if (upperSymbol.includes(':')) return upperSymbol;
+
+    // Asset shorthand (crypto + commodities)
+    if (upperSymbol in ASSET_SYMBOLS) return ASSET_SYMBOLS[upperSymbol];
+
     // Shanghai
     if (upperSymbol.endsWith('.SS')) {
         return `SSE:${upperSymbol.slice(0, -3)}`;
     }
-    
+
     // Shenzhen
     if (upperSymbol.endsWith('.SZ')) {
         return `SZSE:${upperSymbol.slice(0, -3)}`;
     }
-    
+
     // Hong Kong
     if (upperSymbol.endsWith('.HK')) {
         return `HKEX:${upperSymbol.slice(0, -3)}`;
     }
-    
+
     return upperSymbol;
 }

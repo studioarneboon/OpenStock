@@ -12,11 +12,12 @@ import {
 import { auth } from '@/lib/better-auth/auth';
 import { headers } from 'next/headers';
 import { isStockInWatchlist } from '@/lib/actions/watchlist.actions';
-import { formatSymbolForTradingView } from '@/lib/utils';
+import { formatSymbolForTradingView, isCryptoSymbol } from '@/lib/utils';
 
 export default async function StockDetails({ params }: StockDetailsPageProps) {
     const { symbol } = await params;
     const tvSymbol = formatSymbolForTradingView(symbol);
+    const isCrypto = isCryptoSymbol(symbol);
     const scriptUrl = `https://s3.tradingview.com/external-embedding/embed-widget-`;
 
     const session = await auth.api.getSession({
@@ -70,17 +71,21 @@ export default async function StockDetails({ params }: StockDetailsPageProps) {
                         height={400}
                     />
 
-                    <TradingViewWidget
-                        scriptUrl={`${scriptUrl}company-profile.js`}
-                        config={COMPANY_PROFILE_WIDGET_CONFIG(tvSymbol)}
-                        height={440}
-                    />
+                    {!isCrypto && (
+                        <>
+                            <TradingViewWidget
+                                scriptUrl={`${scriptUrl}company-profile.js`}
+                                config={COMPANY_PROFILE_WIDGET_CONFIG(tvSymbol)}
+                                height={440}
+                            />
 
-                    <TradingViewWidget
-                        scriptUrl={`${scriptUrl}financials.js`}
-                        config={COMPANY_FINANCIALS_WIDGET_CONFIG(tvSymbol)}
-                        height={800}
-                    />
+                            <TradingViewWidget
+                                scriptUrl={`${scriptUrl}financials.js`}
+                                config={COMPANY_FINANCIALS_WIDGET_CONFIG(tvSymbol)}
+                                height={800}
+                            />
+                        </>
+                    )}
                 </div>
             </section>
         </div>
